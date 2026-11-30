@@ -77,6 +77,17 @@ export function parseWcppPacket(buffer: Buffer): TelemetryData | null {
       else if (name === 'RS') telemetry.resetReason = value;
       else if (name === 'BT') telemetry.batteryVoltage = value;
       else if (name === 'FR') telemetry.failsafeReason = value;
+      else if (name === 'FV') telemetry.firmwareVersion = value;
+      else if (name === 'SQ') telemetry.telemetrySequence = value;
+      else if (name === 'BM') telemetry.benchMode = Boolean(value);
+      else if (name === 'BW') telemetry.batteryWarning = Boolean(value);
+      else if (name === 'BL') telemetry.powerLocked = Boolean(value);
+      else if (name === 'BR') telemetry.powerRecoveryReady = Boolean(value);
+      else if (name === 'NE') telemetry.checkpointError = Boolean(value);
+      else if (name === 'BP') telemetry.bootCheckpointState = value;
+      else if (name === 'LS') telemetry.lastLowState = value;
+      else if (name === 'LX') telemetry.lastLowSubState = value;
+      else if (name === 'LV') telemetry.lastLowMillivolts = value;
       else if (name === 'LA') telemetry.latitude = value;
       else if (name === 'LO') telemetry.longitude = value;
       else if (name === 'SA') telemetry.satellites = value;
@@ -123,6 +134,20 @@ export function parseWcppPacket(buffer: Buffer): TelemetryData | null {
       resetReason: telemetry.resetReason ?? 0,
       batteryVoltage: telemetry.batteryVoltage,
       failsafeReason: telemetry.failsafeReason,
+      firmwareVersion: telemetry.firmwareVersion,
+      telemetrySequence: telemetry.telemetrySequence,
+      benchMode: telemetry.benchMode,
+      batteryWarning: telemetry.batteryWarning,
+      powerLocked: telemetry.powerLocked,
+      powerRecoveryReady: telemetry.powerRecoveryReady,
+      checkpointError: telemetry.checkpointError,
+      bootCheckpointState: telemetry.bootCheckpointState,
+      lastLowState: telemetry.lastLowState,
+      lastLowSubState: telemetry.lastLowSubState,
+      lastLowMillivolts: telemetry.lastLowMillivolts,
+      gnssIncluded: telemetry.firmwareVersion === 2
+        ? telemetry.latitude !== undefined && telemetry.longitude !== undefined && telemetry.gnssValid !== undefined
+        : undefined,
       latitude: telemetry.latitude ?? 0,
       longitude: telemetry.longitude ?? 0,
       satellites: telemetry.satellites ?? 0,

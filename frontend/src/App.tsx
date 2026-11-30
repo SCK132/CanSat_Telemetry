@@ -13,7 +13,7 @@ const PHASES = [
   [4, 'LAND'], [5, 'RUN'], [6, 'FINISH'], [7, 'FAILSAFE'],
 ] as const;
 const MODES = ['UNSELECTED', 'DEVELOPMENT', 'MISSION', 'RC'];
-const FAILSAFE_REASONS = ['NONE', 'LOW BATTERY', 'UNSAFE FLIGHT RESTART', 'SENSOR FAILURE'];
+const FAILSAFE_REASONS = ['NONE', 'LOW BATTERY', 'UNSAFE FLIGHT RESTART', 'SENSOR FAILURE', 'SEPARATION INTERRUPTED'];
 const RESET_REASONS = [
   'UNKNOWN', 'POWER ON', 'EXTERNAL RESET', 'SOFTWARE RESET', 'PANIC',
   'INTERRUPT WDT', 'TASK WDT', 'OTHER WDT', 'DEEP SLEEP', 'BROWNOUT',
@@ -201,9 +201,10 @@ function EventLog({ logs, filter, setFilter }: {
   </section>;
 }
 
-function MissionControl({ connected, state, mode, batteryVoltage, failsafeReason, receiverLatitude, receiverLongitude, receiverSatellites, receiverGnssValid, receiverGnssFix, receiverGnssAge, goalConfigured, goalLatitude, goalLongitude, goalDistance, command, send, addLog }: {
+function MissionControl({ connected, state, mode, batteryVoltage, failsafeReason, telemetry, receiverLatitude, receiverLongitude, receiverSatellites, receiverGnssValid, receiverGnssFix, receiverGnssAge, goalConfigured, goalLatitude, goalLongitude, goalDistance, command, send, addLog }: {
   connected: boolean; state: number | undefined; mode: number | undefined;
   batteryVoltage: number | undefined; failsafeReason: number | undefined;
+  telemetry: TelemetryData | null;
   receiverLatitude: number | undefined; receiverLongitude: number | undefined; receiverSatellites: number | undefined; receiverGnssValid: boolean | undefined; receiverGnssFix: boolean | undefined; receiverGnssAge: number | undefined; goalConfigured: boolean | undefined; goalLatitude: number | undefined; goalLongitude: number | undefined; goalDistance: number | undefined;
   command: CommandRecord | null;
   send: (action: number, label: string, extra?: Record<string, number>) => void; addLog: (message: string) => void;
@@ -212,21 +213,33 @@ function MissionControl({ connected, state, mode, batteryVoltage, failsafeReason
   const [landingConfirmed, setLandingConfirmed] = useState(false);
   const [goalLat, setGoalLat] = useState(''); const [goalLon, setGoalLon] = useState('');
   const [phaseOverrideConfirmed, setPhaseOverrideConfirmed] = useState(false);
-  const canSelect = connected && state === WCPP_CODES.MISSION_STATE.BOOT;
-  const canConfirmDeployed = connected && mode === WCPP_CODES.OPERATION_MODE.MISSION && state === WCPP_CODES.MISSION_STATE.LAUNCH;
-  const canConfirmLanded = connected && ((mode === WCPP_CODES.OPERATION_MODE.MISSION && (state === WCPP_CODES.MISSION_STATE.LAUNCH || state === WCPP_CODES.MISSION_STATE.DEPLOYED)) || (mode === WCPP_CODES.OPERATION_MODE.DEVELOPMENT && state === WCPP_CODES.MISSION_STATE.BOOT));
+  const regulus02 = telemetry?.firmwareVersion === 2;
+  const canCommand = connected && !telemetry?.powerLocked && !telemetry?.checkpointError;
+  const manualPhases = !regulus02 || telemetry?.benchMode === true;
+  const canSelect = canCommand && state === WCPP_CODES.MISSION_STATE.BOOT;
+  const canConfirmDeployed = canCommand && manualPhases && mode === WCPP_CODES.OPERATION_MODE.MISSION && state === WCPP_CODES.MISSION_STATE.LAUNCH;
+  const canConfirmLanded = canCommand && manualPhases && ((mode === WCPP_CODES.OPERATION_MODE.MISSION && (state === WCPP_CODES.MISSION_STATE.LAUNCH || state === WCPP_CODES.MISSION_STATE.DEPLOYED)) || (mode === WCPP_CODES.OPERATION_MODE.DEVELOPMENT && state === WCPP_CODES.MISSION_STATE.BOOT));
   const parsedGoalLat = Number(goalLat), parsedGoalLon = Number(goalLon);
-  const canSetGoal = connected && goalLat.trim() !== '' && goalLon.trim() !== '' && Number.isFinite(parsedGoalLat) && Number.isFinite(parsedGoalLon) && parsedGoalLat >= -90 && parsedGoalLat <= 90 && parsedGoalLon >= -180 && parsedGoalLon <= 180 && (state === 0 || state === 1 || state === 4);
-  const interlockClear = connected && state === WCPP_CODES.MISSION_STATE.LAUNCH_STANDBY &&
+  const canSetGoal = canCommand && goalLat.trim() !== '' && goalLon.trim() !== '' && Number.isFinite(parsedGoalLat) && Number.isFinite(parsedGoalLon) && parsedGoalLat >= -90 && parsedGoalLat <= 90 && parsedGoalLon >= -180 && parsedGoalLon <= 180 && (state === 0 || state === 1 || state === 4);
+  const interlockClear = canCommand && manualPhases && state === WCPP_CODES.MISSION_STATE.LAUNCH_STANDBY &&
     mode === WCPP_CODES.OPERATION_MODE.MISSION;
   const unsafeRestart = state === WCPP_CODES.MISSION_STATE.FAILSAFE && failsafeReason === 2;
-  const canResumeLanded = connected && unsafeRestart &&
+  const canResumeLanded = canCommand && unsafeRestart &&
     mode === WCPP_CODES.OPERATION_MODE.MISSION;
+  const lowBattery = regulus02 ? telemetry?.powerLocked : state === WCPP_CODES.MISSION_STATE.FAILSAFE && failsafeReason === 1;
+  const canClearPower = connected && (regulus02
+    ? telemetry?.powerRecoveryReady && !telemetry.checkpointError
+    : batteryVoltage !== undefined && batteryVoltage >= 3.5);
+  const powerMessage = !connected ? 'Power status unavailable'
+    : telemetry?.checkpointError ? 'Onboard checkpoint write failed'
+    : lowBattery ? (canClearPower ? 'Low-voltage protection ready to clear' : 'Low-voltage protection active')
+      : telemetry?.batteryWarning ? 'Battery voltage warning' : 'No voltage warning';
   useEffect(() => { if (!interlockClear) setArmed(false); }, [interlockClear]);
-  useEffect(() => { if (!unsafeRestart) setLandingConfirmed(false); }, [unsafeRestart]);
-  useEffect(() => { setPhaseOverrideConfirmed(false); }, [state, mode]);
+  useEffect(() => { if (!canResumeLanded) setLandingConfirmed(false); }, [canResumeLanded]);
+  useEffect(() => { setPhaseOverrideConfirmed(false); }, [state, mode, canCommand]);
 
   const disabledReason = !connected ? 'Requires telemetry link'
+    : !canCommand ? 'Power or checkpoint interlock active'
     : mode !== WCPP_CODES.OPERATION_MODE.MISSION ? 'Requires Mission mode'
       : state !== WCPP_CODES.MISSION_STATE.LAUNCH_STANDBY ? 'Requires State 01 / Standby'
         : !armed ? 'Requires ARM' : 'Ready';
@@ -248,6 +261,14 @@ function MissionControl({ connected, state, mode, batteryVoltage, failsafeReason
       <div><dt>Arm</dt><dd className={armed ? 'status-warning' : 'status-muted'}>{armed ? 'ARMED' : 'DISARMED'}</dd></div>
       <div><dt>Interlock</dt><dd className={interlockClear ? 'status-nominal' : 'status-warning'}>{interlockClear ? 'CLEAR' : 'INHIBIT'}</dd></div>
     </dl>
+    {regulus02 && <div className="failsafe-control">
+      <span><b>{telemetry?.benchMode ? 'REGULUS02 MOCK' : 'REGULUS02'}</b></span>
+      <span role="status">{powerMessage}</span>
+      {telemetry?.bootCheckpointState !== undefined && <small>Saved phase at boot · {phaseName(telemetry.bootCheckpointState)}</small>}
+      {telemetry?.lastLowMillivolts !== undefined && <small>
+        Last low-voltage event · {phaseName(telemetry.lastLowState)} / substate {telemetry.lastLowSubState} / {(telemetry.lastLowMillivolts / 1000).toFixed(3)} V
+      </small>}
+    </div>}
     <div className="mode-control"><span>Mode select</span>
       <button disabled={!canSelect} onClick={() => modeCommand(WCPP_CODES.ACTION.SELECT_DEVELOPMENT_MODE, 'DEVELOPMENT')}>Development</button>
       <button disabled={!canSelect} onClick={() => modeCommand(WCPP_CODES.ACTION.SELECT_MISSION_MODE, 'MISSION')}>Mission</button>
@@ -269,7 +290,7 @@ function MissionControl({ connected, state, mode, batteryVoltage, failsafeReason
       <small className="ground-gnss-status">GROUND GNSS&nbsp; {receiverGnssFix ? `FIX / ${receiverSatellites ?? 0} SAT / ${receiverGnssAge?.toFixed(1) ?? '--'} s` : receiverGnssValid ? `NO FIX / ${receiverSatellites ?? 0} SAT` : 'OFFLINE'}</small>
       <small>{goalConfigured ? `Stored ${goalLatitude?.toFixed(6)}, ${goalLongitude?.toFixed(6)}${goalDistance !== undefined && goalDistance >= 0 ? ` / ${goalDistance.toFixed(1)} m` : ''}` : 'No target stored'}</small>
     </div>
-    <div className="protected-control">
+    {manualPhases && <div className="protected-control">
       <button className={armed ? 'arm-button arm-button--active' : 'arm-button'}
         disabled={!interlockClear} onClick={() => {
           setArmed((wasArmed) => !wasArmed);
@@ -279,12 +300,14 @@ function MissionControl({ connected, state, mode, batteryVoltage, failsafeReason
         send(WCPP_CODES.ACTION.START_LAUNCH, 'LAUNCH / STATE 2');
         addLog('LAUNCH command transmitted'); setArmed(false);
       }}>Launch / State 2</button>
-    </div>
-    <p className={'command-hint ' + (disabledReason === 'Ready' ? 'status-nominal' : '')}>{disabledReason === 'Ready' ? 'LAUNCH ENABLED' : 'LAUNCH DISABLED — ' + disabledReason}</p>
-    {state === WCPP_CODES.MISSION_STATE.FAILSAFE ? <div className="failsafe-control" role="group" aria-label="Failsafe recovery">
+    </div>}
+    <p className={'command-hint ' + (disabledReason === 'Ready' ? 'status-nominal' : '')}>{manualPhases
+      ? (disabledReason === 'Ready' ? 'LAUNCH ENABLED' : 'LAUNCH DISABLED — ' + disabledReason)
+      : 'Launch, deployment and landing are detected onboard.'}</p>
+    {state === WCPP_CODES.MISSION_STATE.FAILSAFE || lowBattery ? <div className="failsafe-control" role="group" aria-label="Failsafe recovery">
       <span>Reason <b>{FAILSAFE_REASONS[failsafeReason ?? 0] ?? 'UNKNOWN'}</b></span>
-      {failsafeReason === 1 ? <>
-        <button disabled={!connected || batteryVoltage === undefined || batteryVoltage < 3.5}
+      {lowBattery ? <>
+        <button disabled={!canClearPower}
           onClick={() => { send(WCPP_CODES.ACTION.CLEAR_FAILSAFE, 'CLEAR FAILSAFE'); addLog('Low battery failsafe clear requested'); }}>Clear low battery</button>
         <small>Requires ≥3.5 V stable for 10 s</small>
       </> : null}
@@ -301,7 +324,7 @@ function MissionControl({ connected, state, mode, batteryVoltage, failsafeReason
         }}>Resume at State 4</button>
         <small>Do not use while the vehicle is descending.</small>
       </> : null}
-      {failsafeReason !== 1 && !unsafeRestart ? <small>No remote recovery command for this reason.</small> : null}
+      {!lowBattery && !unsafeRestart ? <small>No remote recovery command for this reason.</small> : null}
     </div> : null}
     <div className="command-feedback">
       <span>Command <b>{command ? '#' + String(command.id).padStart(4, '0') : '----'}</b></span>
@@ -483,7 +506,8 @@ function App() {
   const gnss = !current ? 'NO DATA' : current.gnssValid ? current.gnssFix ? 'FIX VALID' : 'NO FIX' : 'OFFLINE';
   const mode = MODES[current?.operationMode ?? 0] ?? 'UNKNOWN';
   const lastFix = data.filter((item) => item.gnssValid && item.gnssFix).at(-1);
-  const lastFixAge = lastFix?.serverTime === undefined ? undefined : Math.max(0, (now - lastFix.serverTime) / 1000);
+  const lastFixTime = lastFix?.gnssServerTime ?? lastFix?.serverTime;
+  const lastFixAge = lastFixTime === undefined ? undefined : Math.max(0, (now - lastFixTime) / 1000);
   const altitudeValues = data.map((item) => item.altitude).filter(Number.isFinite);
   const chartData = data.length ? data : [{ time: -30 }, { time: 0 }];
 
@@ -531,7 +555,7 @@ function App() {
           low={current.state === 7 && current.failsafeReason === 1}
           send={sendCommand} />}
         <SensorBus current={current} ageSeconds={lastRxAge} />
-        {current?.operationMode !== 3 && <MissionControl connected={linkHealthy} state={current?.state} mode={current?.operationMode} batteryVoltage={current?.batteryVoltage} failsafeReason={current?.failsafeReason} receiverLatitude={current?.receiverLatitude} receiverLongitude={current?.receiverLongitude} receiverSatellites={current?.receiverSatellites} receiverGnssValid={current?.receiverGnssValid} receiverGnssFix={current?.receiverGnssFix} receiverGnssAge={current?.receiverGnssAge} goalConfigured={current?.goalConfigured} goalLatitude={current?.goalLatitude} goalLongitude={current?.goalLongitude} goalDistance={current?.goalDistance} command={command} send={send} addLog={addLog} />}
+        {current?.operationMode !== 3 && <MissionControl telemetry={current} connected={linkHealthy} state={current?.state} mode={current?.operationMode} batteryVoltage={current?.batteryVoltage} failsafeReason={current?.failsafeReason} receiverLatitude={current?.receiverLatitude} receiverLongitude={current?.receiverLongitude} receiverSatellites={current?.receiverSatellites} receiverGnssValid={current?.receiverGnssValid} receiverGnssFix={current?.receiverGnssFix} receiverGnssAge={current?.receiverGnssAge} goalConfigured={current?.goalConfigured} goalLatitude={current?.goalLatitude} goalLongitude={current?.goalLongitude} goalDistance={current?.goalDistance} command={command} send={send} addLog={addLog} />}
       </aside>
       <section className="console-panel chart-panel altitude-chart">
         <div className="chart-heading"><PanelHeader overline="Telemetry history" title="Barometric altitude" /><div><span>Current <b>{value(current?.altitude)} m</b></span><span>Min <b>{value(altitudeValues.length ? Math.min(...altitudeValues) : undefined)} m</b></span><span>Max <b>{value(altitudeValues.length ? Math.max(...altitudeValues) : undefined)} m</b></span><span>V/S <b>{value(verticalSpeed, 2)} m/s</b></span></div></div>

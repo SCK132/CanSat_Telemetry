@@ -10,7 +10,18 @@ export interface TelemetryData {
   operationMode: number; // Unselected / development / mission
   resetReason: number;          // CanSat ESP32 reset reason
   batteryVoltage?: number;      // LiPo voltage measured by CanSat
-  failsafeReason?: number;       // Reason for state 7
+  failsafeReason?: number;
+  firmwareVersion?: number;
+  telemetrySequence?: number;
+  benchMode?: boolean;
+  batteryWarning?: boolean;
+  powerLocked?: boolean;
+  powerRecoveryReady?: boolean;
+  checkpointError?: boolean;
+  bootCheckpointState?: number;
+  lastLowState?: number;
+  lastLowSubState?: number;
+  lastLowMillivolts?: number;
   receiverResetReason?: number; // Ground receiver ESP32 reset reason
   receiverLatitude?: number;
   receiverLongitude?: number;
@@ -29,6 +40,8 @@ export interface TelemetryData {
   latitude: number;
   longitude: number;
   satellites: number;
+  gnssIncluded?: boolean; // Whether this REGULUS02 frame carried its own GNSS fields
+  gnssServerTime?: number; // Ground receive time of the GNSS-bearing frame
 
 
   // QMI8658 acceleration [m/s^2] and angular rate [dps]

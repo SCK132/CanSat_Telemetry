@@ -1,5 +1,9 @@
 # CanSat Ground Station
 
+## REGULUS02
+
+REGULUS02の受信機には `regulus02_receiver` を書き込みます。Mission Controlで電圧警告・停止・解除条件、起動時の保存フェーズ、前回の低電圧停止時のフェーズと電圧を確認できます。CSVの `telemetrySequence` でフレームの欠落を調べられます。GPS列は機体がGPSを載せたフレームだけに値が入ります。`events_*.csv` の `POWER` に低電圧停止・解除とNVS書き込み失敗が残ります。
+
 ## iPadでテレメトリ表示・RC操作
 
 PCでReceiverのCOMポートを指定して `npm run dev` を起動し、同じWi-Fi上のiPadのSafariで `http://<PCのIPv4>:5173` を開きます。PCのIPv4は `ipconfig` で確認できます。Windowsファイアウォールで必要に応じてプライベートネットワークのTCP 5173を許可してください。操作用のため信頼できるLAN内で使ってください。

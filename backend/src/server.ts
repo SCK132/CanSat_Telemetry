@@ -5,6 +5,7 @@ import { createServer } from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { parseWcppPacket } from './wcpp_parser';
 import { buildWcppPacket } from './wcpp_builder';
+import { buildRegulus02Command, isRegulus02, parseRegulus02Receiver, parseRegulus02Telemetry } from './regulus02_protocol';
 import { calculateCRC8, decodeEntryType } from './wcpp_utils';
 import { TelemetryLogger } from './logger';
 
@@ -108,6 +109,7 @@ websocketHeartbeat.unref();
 // Active serial port instance
 let activePort: SerialPort | null = null;
 const configuredPortPath = process.env.SERIAL_PORT;
+let usesRegulus02 = false;
 let portPath = configuredPortPath;
 let receiverResetReason: number | undefined;
 let previousMissionState: number | undefined;
@@ -169,6 +171,10 @@ async function initSerial() {
   });
 
   let rxBuffer = Buffer.alloc(0);
+  usesRegulus02 = false;
+  let lastVehicleGnss: ReturnType<typeof parseWcppPacket> = null;
+  let lastPowerLocked: boolean | undefined;
+  let lastCheckpointError: boolean | undefined;
   let discardedSerialBytes = 0;
   let receiverDiagnosticLogged = false;
 
@@ -178,7 +184,7 @@ async function initSerial() {
     while (rxBuffer.length > 0) {
       const packetSize = rxBuffer[0];
 
-      // ESP-NOWのWCPP上限は250 byte。異常値は1 byteだけ捨てて境界を探し直す。
+      // ESP-NOWのペイロード上限は250 byte。異常値は1 byteずつ捨てて再同期する。
       if (packetSize < 5 || packetSize > 250) {
         rxBuffer = rxBuffer.subarray(1);
         discardedSerialBytes++;
@@ -211,7 +217,9 @@ async function initSerial() {
         discardedSerialBytes = 0;
       }
 
-      const diagnosticReason = parseReceiverResetReason(packet);
+      const fixedReceiver = parseRegulus02Receiver(packet);
+      if (fixedReceiver) usesRegulus02 = true;
+      const diagnosticReason = fixedReceiver?.resetReason ?? parseReceiverResetReason(packet);
       if (diagnosticReason !== null) {
         receiverResetReason = diagnosticReason;
         if (!receiverDiagnosticLogged) {
@@ -220,18 +228,37 @@ async function initSerial() {
           receiverDiagnosticLogged = true;
           logger.event('SYSTEM', 'Ground receiver reset reason', { code: diagnosticReason, label });
         }
-        continue;
+        if (!fixedReceiver) continue;
       }
 
-      const receiverPosition = parseReceiverGnss(packet);
+      const receiverPosition = fixedReceiver ?? parseReceiverGnss(packet);
       if (receiverPosition) {
         receiverGnss = receiverPosition;
         if (receiverPosition.fix !== previousReceiverFix) logger.event('GNSS', receiverPosition.fix ? 'Ground receiver GNSS fix acquired' : 'Ground receiver GNSS fix lost', { satellites: receiverPosition.satellites });
         previousReceiverFix = receiverPosition.fix;
         continue;
       }
-      const telemetry = parseWcppPacket(packet);
+      const fixed = isRegulus02(packet);
+      const telemetry = fixed ? parseRegulus02Telemetry(packet) : parseWcppPacket(packet);
       if (!telemetry) continue;
+      usesRegulus02 = fixed;
+
+      if (lastVehicleGnss && telemetry.time < lastVehicleGnss.time) lastVehicleGnss = null;
+      if (telemetry.gnssIncluded) lastVehicleGnss = telemetry;
+      if (telemetry.gnssIncluded === undefined) lastVehicleGnss = null;
+      if (telemetry.powerLocked !== lastPowerLocked && telemetry.powerLocked !== undefined) {
+        if (telemetry.powerLocked || lastPowerLocked !== undefined) {
+          logger.event('POWER', telemetry.powerLocked ? 'Low-voltage protection latched' : 'Low-voltage protection cleared', {
+            state: telemetry.state, lastLowState: telemetry.lastLowState,
+            lastLowSubState: telemetry.lastLowSubState, lastLowMillivolts: telemetry.lastLowMillivolts,
+          });
+        }
+      }
+      if (telemetry.checkpointError === true && lastCheckpointError !== true) {
+        logger.event('POWER', 'Onboard checkpoint write failed', { state: telemetry.state });
+      }
+      lastPowerLocked = telemetry.powerLocked;
+      lastCheckpointError = telemetry.checkpointError;
 
       telemetry.receiverResetReason = receiverResetReason;
       telemetry.receiverLatitude = receiverGnss?.latitude;
@@ -246,7 +273,14 @@ async function initSerial() {
       telemetry.serverTime = Date.now();
       logger.log(telemetry);
 
-      const payload = JSON.stringify(telemetry);
+      const gnss = telemetry.gnssIncluded === false && lastVehicleGnss &&
+        telemetry.time - lastVehicleGnss.time <= 0.35 ? lastVehicleGnss : telemetry;
+      const payload = JSON.stringify({
+        ...telemetry,
+        latitude: gnss.latitude, longitude: gnss.longitude, satellites: gnss.satellites,
+        gnssValid: gnss.gnssValid, gnssFix: gnss.gnssFix,
+        gnssServerTime: gnss.gnssIncluded ? gnss.serverTime : undefined,
+      });
       for (const client of clients) {
         if (client.readyState === WebSocket.OPEN) {
           client.send(payload);
@@ -316,8 +350,7 @@ wss.on('connection', (socket) => {
       }
       console.log('Received command from frontend:', message.toString()); logger.event('COMMAND', 'Command received from frontend', message.toString());
 
-      // Build WCPP binary from JSON command
-      const buffer = buildWcppPacket(commandJson);
+      const buffer = usesRegulus02 ? buildRegulus02Command(commandJson) : buildWcppPacket(commandJson);
 
       if (activePort && activePort.isOpen) {
         activePort.write(buffer, (err) => {

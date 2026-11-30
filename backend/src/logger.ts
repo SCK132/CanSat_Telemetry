@@ -8,7 +8,10 @@ const TELEMETRY_COLUMNS: (keyof TelemetryData)[] = [
   'latitude','longitude','satellites','gnssValid','gnssFix','goalConfigured','goalLatitude','goalLongitude','goalDistance','motorState','separationStatus',
   'altitude','pressure','temperature','accelX','accelY','accelZ','gyroX','gyroY','gyroZ','magX','magY','magZ','heading',
   'imuValid','magValid','baroValid','quatW','quatX','quatY','quatZ','orientationX','orientationY','orientationZ','ackSeq',
+  'firmwareVersion','telemetrySequence','benchMode','batteryWarning','powerLocked','powerRecoveryReady','checkpointError',
+  'bootCheckpointState','lastLowState','lastLowSubState','lastLowMillivolts','gnssIncluded',
 ];
+const GNSS_COLUMNS = new Set<keyof TelemetryData>(['latitude', 'longitude', 'satellites', 'gnssValid', 'gnssFix']);
 
 function csv(value: unknown): string {
   if (value === undefined || value === null) return '';
@@ -43,11 +46,13 @@ export class TelemetryLogger {
   }
 
   public log(data: TelemetryData) {
-    this.stream.write(`${TELEMETRY_COLUMNS.map((column) => csv(data[column])).join(',')}\n`);
+    const field = (column: keyof TelemetryData) =>
+      data.gnssIncluded === false && GNSS_COLUMNS.has(column) ? undefined : data[column];
+    this.stream.write(`${TELEMETRY_COLUMNS.map((column) => csv(field(column))).join(',')}\n`);
     if (this.writeApi) {
       const point = new Point('telemetry').timestamp(data.serverTime ? new Date(data.serverTime) : new Date());
       for (const column of TELEMETRY_COLUMNS) {
-        const value = data[column];
+        const value = field(column);
         if (typeof value === 'number' && Number.isFinite(value)) point.floatField(column, value);
         else if (typeof value === 'boolean') point.booleanField(column, value);
       }
